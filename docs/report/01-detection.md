@@ -1,78 +1,49 @@
-# Detection method and its limits
+# 01 — Detection method and its limits
+
+Implementation: [`detection/detector.py`](../../detection/detector.py), [`detection/baseline.py`](../../detection/baseline.py), [`detection/statistical_methods.py`](../../detection/statistical_methods.py).
 
 ## Input
 
-The metrics consumer turns the span-metrics connector's RED metrics into one KPI window per
-service every 30 s (`service_kpis`): calls, errors, request rate, error rate and
-p50/p95/p99 latency. The detector reads the last 2 hours of windows per service from Redis
-(`sentinel:kpi:series:<service>`), every 15 s, and scores each new window exactly once.
-A window with no document means no traffic (data contract), so gaps are filled with zero
-calls before scoring. A gap of more than 15 minutes is treated as an outage instead (PCs
-off, consumers down): the windows before it are dropped and the service warms up again
-(10 minutes) before it is scored. Without this, Redis still holding the previous evening's
-windows turned the night into a zero-traffic baseline, and the normal morning request rate
-of every service was flagged (16 false alarms in the first no-fault run, 2026-12-04).
+`metrics-consumer` turns the `span_metrics` connector's RED metrics into one 30 s KPI window per service (`service_kpis`). Every 15 s, the detector reads up to 2 hours of windows (`HISTORY_WINDOWS + 1 = 121` windows) per service from Redis (`sentinel:kpi:series:<service>`) and scores each new window once (ignoring services whose newest window ended more than `MAX_WINDOW_AGE_S = 120` s ago).
+
+Per the [data contract](../data-model.md), a missing window means zero traffic, so short gaps are filled with `0` calls before scoring. Any gap longer than `MAX_FILL_GAP_WINDOWS = 30` (15 minutes) is treated as a pipeline outage (PCs off or consumers down): windows before the gap are dropped and the service warms up again (`MIN_SAMPLES = 20` windows = 10 minutes) before scoring resumes. Without this guard, overnight windows kept in Redis turned the night into a zero-traffic baseline and triggered morning request-rate false alarms on every service (16 false alarms in the first no-fault run, 2026-12-04).
 
 ## Rules
 
 | Rule | Applies when | Fires when | Method tag |
 |---|---|---|---|
-| z-score, error rate | window has ≥ 5 calls | z ≥ 3 against the previous hour **and** error rate ≥ 5 % | `zscore` |
-| z-score, p95 latency | window has ≥ 5 calls | z ≥ 3 (increase only) | `zscore` |
-| z-score, request rate | always | \|z\| ≥ 3 (increase or drop) | `zscore` |
-| Low-volume errors | window has < 5 calls | over the last 5 windows: ≥ 3 errors, ≥ 50 % failed, ≥ 30 points above the service's historical error ratio, and an error in the newest window | `low_volume` |
-| Low-volume latency | window has 1–4 calls | in ≥ 2 of the last 4 windows with traffic (newest included): p95 ≥ 3 × the baseline median **and** ≥ 200 ms above it | `low_volume_latency` |
+| **z-score, error rate** | window has ≥ 5 calls | `z ≥ 3` against the previous hour **and** `error_rate ≥ 5%` | `zscore` |
+| **z-score, p95 latency** | window has ≥ 5 calls | `z ≥ 3` (increase only) | `zscore` |
+| **z-score, request rate** | always (`min_calls = 0`) | `\|z\| ≥ 3` (increase or drop) | `zscore` |
+| **Low-volume errors** | window has `< 5` calls | over the last 5 windows: `≥ 3` errors, `≥ 50%` failed, `≥ 30` percentage points above the service's historical error ratio (with ≥ 10 historical calls), and `> 0` errors in the newest window | `low_volume` |
+| **Low-volume latency** | window has `1–4` calls | in `≥ 2` (`confirm`) of the last `4` (`lookback`) windows with traffic (newest included): `p95 ≥ 3 ×` baseline median **and** `≥ 200 ms` above it (requires ≥ 10 baseline windows with traffic) | `low_volume_latency` |
 
-The z-score uses the sample mean and standard deviation of the previous 120 windows (1 h),
-with a warm-up of 20 windows (10 minutes) and a noise floor per metric (0.02 for the error
-rate, 5 ms for p95, 0.2 req/s for the request rate), so a perfectly flat baseline does not
-turn a tiny change into a huge score. The low-volume rules exist because most demo
-services receive only a few calls per window: on 3 December, 94 % of `checkout`'s windows
-and 68 % of `shipping`'s had fewer than 5 calls. The latency thresholds can be changed in
-`.env` (`DETECTOR_LATENCY_FACTOR`, `_MIN_DELTA_MS`, `_CONFIRM`, `_LOOKBACK`).
+The z-score uses sample mean and standard deviation over the preceding 120 windows (1 h), with a 20-window (10 min) warm-up and per-metric noise floors (`min_sigma`: `0.02` for error rate, `5.0 ms` for p95 latency, `0.2 req/s` for request rate) so a flat baseline does not turn negligible jitter into an extreme z-score.
+
+The low-volume rules exist because most demo services handle only a few calls per 30 s window: on 3 December, 94% of `checkout` windows and 68% of `shipping` windows had `< 5` calls. Latency thresholds can be tuned via `.env`: `DETECTOR_LATENCY_FACTOR`, `DETECTOR_LATENCY_MIN_DELTA_MS`, `DETECTOR_LATENCY_CONFIRM`, and `DETECTOR_LATENCY_LOOKBACK`.
 
 ## Keeping the baseline clean
 
-Windows that overlap an injected fault (MongoDB `experiments`, plus 2 minutes after its
-end, for every service) or a recent incident of the same service (2 minutes before to
-15 minutes after) are removed from the baseline. Only baseline windows are removed: the
-windows being scored are never excluded, otherwise an ongoing fault would hide itself.
-Without this, a fault that was injected less than an hour ago inflates the mean and
-deviation and can hide the next one (unit test
-`test_previous_fault_hides_a_new_one_until_it_is_excluded`).
+Windows overlapping an active fault-injection experiment (MongoDB `experiments` with a non-empty `flag`, plus `DETECTOR_EXPERIMENT_GRACE_S = 120` s after its end, across all services) or a recent incident on the same service (`DETECTOR_INCIDENT_BEFORE_S = 120` s before `window_start` to `DETECTOR_INCIDENT_AFTER_S = 900` s after `created_at`) are excluded from the baseline ([`detection/baseline.py`](../../detection/baseline.py)). Only baseline history is filtered—the current window being scored is never excluded, otherwise an ongoing fault would hide itself. Without this, a recent fault inflates baseline mean and standard deviation and masks subsequent anomalies (covered by `test_previous_fault_hides_a_new_one_until_it_is_excluded`).
 
-## Turning an anomaly into one incident
+## Deduplication & exclusions
 
-Each anomaly takes a Redis lock `incident:dedup:<service>:<metric>` with `SET NX EX 300`:
-only the first detection in 5 minutes becomes an incident in MongoDB. The traffic
-generator (`load-generator`) and the browser spans (`frontend-web`) are not scored: the
-first has a constant background error rate from calls to a service that minimal mode does
-not start, and the second arrives in bursts when browsers flush their spans.
+- Each anomaly acquires a Redis lock `incident:dedup:<service>:<metric>` via `SET NX EX 300`, ensuring at most one MongoDB incident per `(service, metric)` every 5 minutes.
+- `load-generator` and `frontend-web` are excluded (`EXCLUDED_SERVICES`): `load-generator` carries constant background errors from services disabled in minimal mode, and `frontend-web` flushes browser spans in irregular bursts.
 
 ## Measured behaviour (live tests, 3 December 2026)
 
 | Test | Result |
 |---|---|
-| `paymentFailure` = 100 %, before the low-volume rule | `payment` and `checkout` at 100 % errors with 1–4 calls per window: **not detected** |
-| Same, with the low-volume error rule | `checkout` detected after **1 min 56 s**, `payment` after **2 min 27 s**, no false alarm during the test |
-| `intlShippingSlowdown` = 5 s, low-volume latency rule | see `docs/evaluation.md` (measured during the scenario suite) |
-
-Recall, precision and time to detect over the full scenario suite are in
-[evaluation](05-evaluation.md).
+| `paymentFailure = 100%` (before low-volume rule) | `payment` and `checkout` at 100% errors with 1–4 calls/window: **not detected** |
+| `paymentFailure = 100%` (with low-volume error rule) | `checkout` detected after **1 min 56 s**, `payment` after **2 min 27 s**; zero false alarms during test |
+| `intlShippingSlowdown = 5sec` (low-volume latency rule) | Evaluated in the scenario suite ([05-evaluation.md](05-evaluation.md)) |
 
 ## Limits
 
-- **Detection delay is bounded below** by the window length: a window closes 30 s after
-  it starts, is written about 20 s later, and the detector polls every 15 s, so even an
-  obvious fault takes about 50 s; the low-volume rules add one or two more windows.
-- **Thresholds are fixed by hand**, not learned; they were chosen before the evaluation and
-  must not be tuned on the evaluation scenarios themselves.
-- **One baseline per service**: no daily or weekly seasonality (the demo traffic is flat,
-  a real shop is not).
-- **Fault propagation**: a fault in `payment` also raises incidents on `checkout`; the
-  detector does not group them. The analyzer's graph evidence and the root-cause ranking in
-  `analysis/graph_tools.py` are what relate them.
-- **Excluded services are blind spots**: a real problem in `load-generator` or in the browser
-  would not be reported.
-- **Request-rate drops to zero are not scored**: a service that stops completely has no new
-  window to score (Nour's `graph_tools` "silent service" check covers this case).
+- **Detection delay floor**: a 30 s window closes after 30 s, is written ~20 s later (`METRICS_GRACE_S`), and the detector polls every 15 s (~50 s floor; low-volume rules add 1–2 windows).
+- **Fixed thresholds**: chosen by hand prior to evaluation and intentionally not tuned on the evaluation scenarios.
+- **No seasonality**: single rolling 1 h baseline per service (demo traffic is flat, unlike production traffic).
+- **Fault propagation**: a failure in `payment` also raises incidents on `checkout`; the detector scores each service independently, while Neo4j evidence and [`analysis/graph_tools.py`](../../analysis/graph_tools.py) rank probable root causes.
+- **Blind spots**: excluded services (`load-generator`, `frontend-web`) are not alerted on.
+- **Silent services**: a service that stops emitting windows completely has no new window to score; [`analysis/graph_tools.py`](../../analysis/graph_tools.py) (`silent_services`) covers that case via Neo4j.

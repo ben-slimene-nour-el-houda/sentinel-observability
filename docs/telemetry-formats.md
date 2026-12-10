@@ -1,33 +1,22 @@
 # Telemetry formats
 
-| Topic          | Producer                    | Payload                                   |
-|----------------|-----------------------------|-------------------------------------------|
-| `otel.metrics` | collector `kafka/sentinel`  | OTLP/JSON `ExportMetricsServiceRequest`   |
-| `otel.traces`  | collector `kafka/sentinel`  | OTLP/JSON `ExportTraceServiceRequest`     |
-| `otel.logs`    | collector `kafka/sentinel`  | OTLP/JSON `ExportLogsServiceRequest`      |
+| Topic | Producer | Payload | Consumer group |
+|---|---|---|---|
+| `otel.metrics` | collector `kafka/sentinel` | OTLP/JSON `ExportMetricsServiceRequest` | `sentinel-metrics` |
+| `otel.traces` | collector `kafka/sentinel` | OTLP/JSON `ExportTraceServiceRequest` | `sentinel-traces` |
+| `otel.logs` | collector `kafka/sentinel` | OTLP/JSON `ExportLogsServiceRequest` | `sentinel-logs` |
 
-One exporter, `kafka/sentinel`, with a topic per signal (config/otel-collector/).
-Topics: 3 partitions, replication factor 1, retention 6 h / 1 GB per partition, 2 MiB max message,
-auto-creation disabled (created by `kafka-init`).
+One exporter, `kafka/sentinel`, writes one topic per signal ([`config/otel-collector/`](../config/otel-collector/)). Topics have 3 partitions, replication factor 1, retention 6 h / 1 GB per partition, 2 MiB max message size, and auto-creation disabled (provisioned by `kafka-init`).
 
-Encoding is `otlp_json` (camelCase field names, e.g. `resourceSpans`, `scopeSpans`,
-`traceId`). 64-bit integers (timestamps, counts, `asInt`) are JSON strings;
-`traceId` / `spanId` are hex; span `kind` and `status.code` are integers. The service name is the `service.name` resource attribute.
+Encoding is `otlp_json` (camelCase field names such as `resourceSpans`, `scopeSpans`, `traceId`). 64-bit integers (timestamps, counts, `asInt`) are encoded as JSON strings; `traceId` and `spanId` are hex strings; span `kind` and `status.code` are integers. Service identity is read from the `service.name` resource attribute.
 
-Consumer groups: `sentinel-metrics`, `sentinel-traces`, `sentinel-logs`.
-
-What the consumers write from these messages: [data-model.md](data-model.md).
+What the consumers store from these messages: [data-model.md](data-model.md). Decoder implementation: [`ingestion/otlp.py`](../ingestion/otlp.py).
 
 ## Real samples
 
-Recorded on 2026-12-04 from the live topics (demo running on yesmine-pc) with a read-only
-consumer (no committed offsets), then trimmed: a few resource attributes, one metric of each kind,
-the first data point, the payment-related spans and the first log records. Entries named `…` mark
-what was cut; IP addresses are replaced by `<ip>`. Sizes of the recorded messages: metrics
-185 KB, traces 23 KB, logs 3 KB.
+Recorded on 2026-12-04 from the live topics (demo running on `yesmine-pc`) with a read-only consumer (no committed offsets), then trimmed to a few resource attributes, one metric of each kind, the first data point, payment-related spans, and the first log records. Entries marked `…` show omitted content; IP addresses are replaced by `<ip>`. Captured message sizes: metrics 185 KB, traces 23 KB, logs 3 KB.
 
-Of the last 24 messages on `otel.metrics`, 2 were an empty `{}`: the collector sometimes exports an
-empty batch, and consumers must skip such messages.
+Out of 24 recent messages on `otel.metrics`, 2 were an empty `{}`: the collector occasionally exports an empty batch, which consumers skip cleanly.
 
 ### `otel.metrics` (resource `payment`)
 

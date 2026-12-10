@@ -2,13 +2,13 @@
 
 ## Scenarios (frozen specification)
 
-`experiments/scenarios.py` switches the OpenTelemetry Demo's feature flags (flagd) by
-editing `src/flagd/demo.flagd.json` in place; flagd reloads the file within seconds. Each
-run is stored in MongoDB `experiments` with its target service, time window and the
-expectations below: the ground truth for the evaluation.
+[`experiments/scenarios.py`](../experiments/scenarios.py) switches the OpenTelemetry Demo's feature flags (`flagd`) by
+editing `src/flagd/demo.flagd.json` in place; `flagd` reloads the file within seconds. Each
+run is stored in MongoDB `experiments` with its target service, time window, and the
+expectations below: the ground truth for evaluation.
 
-The table is generated from the code (`python -m experiments.scenarios spec`); a unit test
-fails if the two differ, so change the scenario in the code and paste the new output here.
+The table below is generated from code (`python -m experiments.scenarios spec`); the unit test
+`test_docs_table_matches_the_code` fails if they drift, so update [`experiments/scenarios.py`](../experiments/scenarios.py) and paste the new output between the markers.
 
 <!-- spec:start -->
 | Scenario | Flag = variant | Target | Detected on | Expected KPI | Expected root cause | Expected remediation | Duration | Cooldown | In suite |
@@ -28,56 +28,51 @@ fails if the two differ, so change the scenario in the code and paste the new ou
 Suite: 9 fault scenarios, about 2.2 h including cooldowns; baseline run separately (60 min).
 <!-- spec:end -->
 
-- **Detected on**: an incident on any of these services, between the fault start and 2 min
+- **Detected on**: an incident on any of these services, between fault start and 2 min
   after its end, counts as a detection (the target first: `On target` in the evaluation).
 - **Expected root cause**: the analysis report counts as correct if its root-cause section
-  names the target service (experiments/evaluation.py, `names_service`).
+  names the target service ([`experiments/evaluation.py`](../experiments/evaluation.py), `names_service`).
 - **Expected remediation**: the action engine proposes `disable_feature_flags` for the
-  injected flag (`proposes_flag_rollback`); `analysis/flags.py` lists the flags it may
-  propose for each service.
+  injected flag (`proposes_flag_rollback`); [`analysis/flags.py`](../analysis/flags.py) lists the flags mapped to each service.
 - Variants verified against the demo's `demo.flagd.json` (3 Dec 2026); the runner re-checks
-  them against the actual file at start and refuses an unknown flag or variant.
+  them against the actual file at start and refuses unknown flags or variants.
 
-Freeze decisions (to confirm together at the P1 meeting, then merge):
+Frozen suite decisions:
 
-1. **kafka-queue is out of the suite.** Its target `accounting` (and `fraud-detection`) did not
+1. **`kafka-queue` is out of the suite.** Its target `accounting` (and `fraud-detection`) did not
    appear in the live service list on 3 Dec (the demo runs in minimal mode), and
-   `analysis/flags.py` has no entry for `accounting`: it could not be detected or remediated,
-   which would lower recall for a reason unrelated to the detector. It stays runnable by hand.
+   [`analysis/flags.py`](../analysis/flags.py) has no entry for `accounting`: it could not be detected or remediated,
+   which would lower recall for reasons unrelated to the detector. It remains runnable manually.
 2. **Baseline: 60 min**, run once per measurement session after the 10-minute detector
-   warm-up; every incident during it is a false positive.
-3. **Cooldown: 10 min** after every fault scenario, so each one starts from a normal baseline.
-4. Count: 10 fault scenarios are defined (11 entries with the baseline); **9 are in the suite**.
+   warm-up; every incident during it is counted as a false positive.
+3. **Cooldown: 10 min** after every fault scenario, so each starts from a normal baseline.
+4. **Count**: 10 fault scenarios are defined (11 entries including `baseline`); **9 are in the suite**.
 
-## Running (on Yesmine's PC, where the demo and its flag file are)
+## Running (on Yesmine's PC, where the demo and `demo.flagd.json` live)
 
 ```bash
-DEMO_DIR=~/opentelemetry-demo     # the demo checkout
+DEMO_DIR=~/opentelemetry-demo     # path to the OpenTelemetry Demo checkout
 APP="docker compose -f docker-compose.app.yml run --rm --no-deps -v $DEMO_DIR/src/flagd:/flagd detector"
 $APP python -m experiments.scenarios list
 $APP python -m experiments.scenarios run payment-failure          # one scenario
 $APP python -m experiments.scenarios run baseline                 # false-positive reference (60 min)
-$APP python -m experiments.scenarios suite                        # the 9 suite scenarios (~2.2 h)
+$APP python -m experiments.scenarios suite                        # all 9 suite scenarios (~2.2 h)
 $APP python -m experiments.scenarios suite --from cart-failure    # resume after an interruption
-$APP python -m experiments.scenarios restore                      # every flag back to off
+$APP python -m experiments.scenarios restore                      # reset every flag back to off
 ```
 
-Ctrl-C or `docker stop` restores the flag before exiting. If the data node is unreachable when a run
-ends, the flag is still restored and the runner prints the command that closes the record
-later. To list and close records left without an `end`:
+`Ctrl-C` or `docker stop` always restores the flag before exiting. If the data node is unreachable when a run ends, the flag is still restored and the runner prints the exact command to close the record later. To list and close records left without an `end`:
 
 ```bash
 $APP python -m experiments.scenarios close                       # list open records
-$APP python -m experiments.scenarios close <id> --note "data node offline"   # status invalid
+$APP python -m experiments.scenarios close <id> --note "data node offline"   # mark invalid
 ```
 
 An `invalid` run is kept in `experiments` (and still excluded from the detector's baseline)
-but not scored by the evaluation. If the container cannot write
+but is excluded from evaluation scoring. If the container cannot write
 the flag file, add `--user "$(id -u):$(id -g)"` after `run`.
 
-Rules for clean measurements: the detector needs a 10-minute warm-up after a restart, so
-start the detector at least 10 minutes before the first scenario; keep the 10-minute gap
-so each scenario starts from a normal baseline; run `baseline` once per session.
+Rules for clean measurements (see [measurement-session.md](measurement-session.md)): the detector needs a 10-minute warm-up after a restart, keep the 10-minute cooldown between scenarios, and run `baseline` once per session.
 
 ## Evaluation
 
@@ -86,20 +81,20 @@ docker compose -f docker-compose.data.yml run --rm --no-deps -v "$PWD:/app" \
   --entrypoint python metrics-consumer -m experiments.evaluation --hours 4 --out benchmarks/results
 ```
 
-(or from the app node with `detector` instead of `metrics-consumer`.)
+(Or from the app node using `detector` instead of `metrics-consumer`.)
 
 - A fault is **detected** if an incident is raised on its target or an "also affected"
   service between its start and 2 minutes after its end (`--grace`).
 - **Recall** = detected faults / faults. **Precision** = incidents explained by a fault /
   (explained + false positives); a false positive is an incident outside every fault window.
-- **Time to detect** = first matching incident − fault start (the floor is about 50 s: the
+- **Time to detect** = first matching incident − fault start (the floor is ~50 s: the 30 s
   window must close, plus 20 s grace, plus the 15 s detector poll).
 - **Root cause named**: an LLM report of a matching incident (not the offline fallback)
   names the target service in its root-cause section. **Remediation proposed**: a matching
-  incident proposes `disable_feature_flags` for the injected flag. Both are given as a rate
-  over the detected faults.
-- The table also shows whether the first incident was on the target itself and whether the
-  expected KPI fired; both are inputs for the root-cause discussion
-  (`python -m analysis.graph_tools root-causes` ranks the failing services by graph position).
+  incident proposes `disable_feature_flags` for the injected flag. Both are reported as rates
+  over detected faults.
+- The table also reports whether the first incident landed on the target itself (`On target`) and whether the
+  expected KPI fired; both feed into root-cause discussion
+  (`python -m analysis.graph_tools root-causes` ranks failing services by graph position).
 
-Outputs: `benchmarks/results/detection-<time>.md|csv|json`.
+Outputs: `benchmarks/results/detection-<time>.md|csv|json`. Generate `docs/evaluation.md` and its SVG chart with [`reporting/evaluation_report.py`](../reporting/evaluation_report.py).

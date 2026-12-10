@@ -1,102 +1,88 @@
 # Demo script (5 minutes)
 
-Story: a healthy shop → a payment fault is injected → Sentinel sees it in the telemetry →
-opens an incident → the AI report explains it → an operator approves the rollback → the
-shop recovers. Every step is shown live; the timings below were measured on the real
-system, so the waits are predictable.
+Story: a healthy shop → a payment fault is injected → Sentinel detects it in telemetry → opens an incident → the AI report explains it → an operator approves the rollback → the shop recovers. Every step runs live; timings below were measured on the real system so waits are predictable.
 
 | Step | 3 Dec 2026 | 4 Dec 2026 (rehearsal) |
 |---|---|---|
 | Fault on → incident raised (low-volume error rule) | 1 min 56 s (`checkout`) | 86 s (`payment`) |
 | Incident → AI report and proposed actions | 10–20 s | 21 s |
-| Approve → flag switched off and the fix applied | 2 s | 19 s |
-| Fix → error rate back to normal | – | 57 s |
+| Approve → flag switched off and fix applied | 2 s | 19 s |
+| Fix → error rate back to normal | — | 57 s |
 
-The incident lands on `payment` or `checkout`, whichever service the low-volume rule
-confirms first; the story is the same.
+The incident lands on `payment` or `checkout`, whichever service the low-volume rule confirms first; the narrative is the same.
 
-## Before the audience arrives (15 minutes before)
+## Before the audience arrives (15 minutes prior)
 
 - [ ] Both PCs on mains power, Tailscale up (`tailscale status`: `nour-pc` active).
-- [ ] Data node healthy: `./scripts/check-data-node.sh` on Nour's PC; from Yesmine's PC
-      `./scripts/check-from-app-node.sh` (all ports `open`).
-- [ ] Demo running in minimal mode for at least **10 minutes** (detector warm-up), every
-      fault flag `off` (`http://localhost:8080/feature/`).
-- [ ] App stack up: `docker compose -f docker-compose.app.yml ps` (detector, analyzer,
-      dashboard `Up`), no `ERROR` in `docker compose -f docker-compose.app.yml logs --since 5m`.
-- [ ] `OPERATOR_PASSWORD` set in `.env`; the presenter knows it (do not show `.env`).
-- [ ] Browser tabs, in this order: dashboard `http://<YESMINE_TS_IP>:8501` (Overview),
-      demo shop `http://localhost:8080`, flags `http://localhost:8080/feature/`,
-      Jaeger `http://localhost:8080/jaeger/ui`.
-- [ ] Dashboard: sign in as operator in the sidebar, then *Incident story* → **Resolve all…**
-      so the page starts clean (each closure is audited; incidents being analyzed are left).
-- [ ] Check the AI: if the newest report starts with "[offline fallback report", Groq is
-      rate-limited; plan to say so (see "If something goes wrong").
-- [ ] Do not build images or run heavy jobs on Yesmine's PC during the demo: CPU contention
-      there raises real latency incidents (seen on 3 Dec: 11 p95 incidents while test
-      containers were building).
-- [ ] Dashboard: switch on **Demo mode** in the sidebar (or open it with `?demo=1`): live
-      refresh every 10 s, larger text, detail tables hidden.
-- [ ] Backup video open in another window (see "If something goes wrong").
+- [ ] Data node healthy: `./scripts/check-data-node.sh` on Nour's PC; `./scripts/check-from-app-node.sh` on Yesmine's PC (all ports `open`).
+- [ ] Demo running in minimal mode for at least **10 minutes** (detector warm-up), every fault flag `off` (`http://localhost:8080/feature/`).
+- [ ] App stack up: `docker compose -f docker-compose.app.yml ps` (`detector`, `analyzer`, `dashboard` `Up`), no `ERROR` in `docker compose -f docker-compose.app.yml logs --since 5m`.
+- [ ] `OPERATOR_PASSWORD` set in `.env`; presenter knows it (do not display `.env`).
+- [ ] Browser tabs, in order: Dashboard `http://<YESMINE_TS_IP>:8501` (*Overview*), Demo shop `http://localhost:8080`, Flags `http://localhost:8080/feature/`, Jaeger `http://localhost:8080/jaeger/ui`.
+- [ ] Dashboard: sign in as operator in the sidebar, then *Incident story* → **Resolve all…** so the view starts clean (each closure is audited; incidents currently `analyzing` are left alone).
+- [ ] Check AI availability: if the newest report begins with `[offline fallback report`, Groq is rate-limited; prepare to mention this (see "If something goes wrong").
+- [ ] Avoid building images or running heavy jobs on Yesmine's PC during the demo: CPU contention raises real latency incidents (observed on 3 Dec: 11 `p95_ms` incidents while test containers were building).
+- [ ] Dashboard: enable **Demo mode** in the sidebar (or open `?demo=1`): live refresh every 10 s, larger text, detail tables hidden.
+- [ ] Backup recording ready in another window (see "If something goes wrong").
 
 ## Script
 
-**0:00 – Healthy state (45 s).** Dashboard → *Overview*: read the one-sentence summary,
-then walk the pipeline strip left to right (demo → collector → Kafka → consumers →
-MongoDB, Redis, Neo4j, Elasticsearch → detector → analyzer → actions), each stage green
-with its last sign of life. Below it: every service healthy, 0 active incidents.
-*Dependency graph*: the call graph rebuilt from traces in Neo4j.
+### 0:00 – Healthy state (45 s)
 
-**0:45 – Inject the fault (15 s).** Flags tab → `paymentFailure` → `100%`. "Every card
-payment now fails, the way a bad deploy or an expired token would."
+- **Dashboard → *Overview***: read the one-sentence summary, then walk the pipeline strip left to right (`Demo shop` → `Collector` → `Kafka` → `Consumers` → `MongoDB` / `Redis` / `Neo4j` / `Elasticsearch` → `Detector` → `Analyzer` → `Actions`), each stage green with its last sign of life. Below it: every service healthy, `0` active incidents.
+- ***Dependency graph***: show the call graph rebuilt from traces in Neo4j.
 
-**1:00 – The telemetry shows it (75 s, while the detector confirms).**
-- Shop tab: place an order → checkout fails.
-- Jaeger: the failed `PlaceOrder` trace, red `Charge` span with *Invalid token*.
-- Dashboard → *Services* → `payment`: error rate rising.
-- Explain why it takes 1.5–2 minutes: payment and checkout have only 1–4 calls per 30 s
-  window, too few for a z-score, so the low-volume rule waits for at least 3 errors and
-  50 % failures over the last 5 windows. A busier service is caught in one window.
+### 0:45 – Inject the fault (15 s)
 
-**2:15 – Incident (30 s).** *Overview*: the service turns orange (degraded) and *What is
-wrong right now* shows one plain sentence. Click **Open story**: the *Incident story*
-page opens on it, with its summary and the timeline (fault injected → anomaly detected,
-with the time between them).
+- **Flags tab** → set `paymentFailure` → `100%`. *"Every card payment now fails, just like a bad deploy or an expired payment token."*
 
-**2:45 – Evidence and AI report (60 s).** *Why we think so*: each piece of evidence with
-a badge naming its database: KPI history (MongoDB, Redis), error spans (MongoDB), error
-logs (Elasticsearch), callers and dependencies (Neo4j). Then the report (Groq,
-`openai/gpt-oss-120b`), split into facts, hypotheses and recommendations, with the trust
-score in one sentence. Show the proposed actions: `notify` and `annotate` already done
-automatically; `disable_feature_flags` (`paymentFailure`) and `restart_service` waiting
-for an operator; the timeline says *Waiting for an operator*.
+### 1:00 – Telemetry shows the fault (75 s, while detector confirms)
 
-**3:45 – Human in the loop (30 s).** Sign out → the buttons disappear (viewer is
-read-only). Sign back in → **Approve** `disable_feature_flags`. Within about 20 s the
-action shows `done`, result "switched off: paymentFailure (was 100%)"; the flags tab shows
-`off`. The timeline gains *approved by operator:…* and *fix applied*, each with its delay.
-(The audit trail toggle is hidden in demo mode; switch demo mode off to show it.)
+- **Shop tab**: place an order → checkout fails.
+- **Jaeger**: show the failed `PlaceOrder` trace with the red `Charge` span (*Invalid token*).
+- **Dashboard → *Services* → `payment`**: error rate rising.
+- Explain why confirmation takes ~1.5–2 minutes: `payment` and `checkout` average only 1–4 calls per 30 s window—too sparse for a z-score—so the low-volume error rule waits for at least 3 errors and ≥ 50% failure across the last 5 windows. Busier services trigger in a single window.
 
-**4:15 – Recovery (30 s).** Shop: an order goes through. The timeline ends with *service
-recovered* (about a minute after the fix). *Services* → `payment`: error rate back to 0,
-the incident period shaded on the chart. *Dependency graph* → *What if this service
-fails?* on `payment`: the blast radius, the services that would notice. Leave
-`restart_service` unapproved: "not needed, and restarts stay manual by design". Then
-**Mark resolved**.
+### 2:15 – Incident raised (30 s)
 
-**4:45 – Close (15 s).** "Detected in about two minutes, explained in seconds, fixed with
-one click, and every step recorded."
+- ***Overview***: the affected service turns orange (*Degraded*) and *What is wrong right now* shows a plain-English sentence.
+- Click **Open story**: opens *Incident story* with the summary and live timeline (`Fault injected` → `Anomaly detected`, with elapsed duration).
+
+### 2:45 – Evidence & AI report (60 s)
+
+- ***Why we think so***: walk through each piece of evidence badged by source database: KPI history (`MongoDB`, `Redis`), error spans (`MongoDB`), error logs (`Elasticsearch`), callers & dependencies (`Neo4j`).
+- **AI report**: generated by Groq (`openai/gpt-oss-120b`), organized into *What we observed (facts)*, *What probably caused it (hypotheses)*, and *What to do*, alongside the 0–100 observability trust score.
+- **Proposed fixes**: `notify` and `annotate` already executed automatically; `disable_feature_flags` (`paymentFailure`) and `restart_service` await an operator; the timeline reads *Waiting for an operator*.
+
+### 3:45 – Human in the loop (30 s)
+
+- Sign out → decision buttons disappear (viewers are read-only).
+- Sign back in → click **Approve** on `disable_feature_flags`. Within ~20 s the action transitions to `done` (`switched off: paymentFailure (was 100%)`), and the Flags tab shows `off`.
+- The timeline updates with *Approved* (`operator:…`) and *Fix applied*, each with its delay. *(Toggle Demo mode off briefly if you want to show the raw MongoDB audit trail.)*
+
+### 4:15 – Recovery (30 s)
+
+- **Shop tab**: place an order → checkout succeeds.
+- **Incident story**: timeline finishes with *Service recovered* (~1 min after the fix).
+- ***Services* → `payment`**: error rate back to `0%`, with the incident window shaded red on the chart.
+- ***Dependency graph* → *What if this service fails?*** (`payment`): show the blast radius and affected entry points.
+- Leave `restart_service` unapproved (*"unnecessary, and restarts stay manual by design"*), then click **Mark resolved**.
+
+### 4:45 – Close (15 s)
+
+- *"Detected in under two minutes, explained in seconds across four databases, fixed in one click, and every step recorded in the audit trail."*
 
 ## If something goes wrong
 
 | Problem | What to do |
 |---|---|
-| No incident after 3 minutes | Keep talking over the telemetry (Jaeger, *Services*); if still nothing at 4:00, switch to the backup video at the incident step |
-| Report says "offline fallback" (Groq down or rate-limited) | Say so: the pipeline keeps working without the LLM; show the evidence and the proposed actions, which do not depend on it |
-| Approve has no effect after 60 s | Check the analyzer is `Up`; switch the flag off by hand in the flags tab and continue with recovery |
-| Data node unreachable | Backup video; do not debug in front of the audience |
+| No incident after 3 minutes | Narrate over live telemetry (Jaeger, *Services*); if still nothing at 4:00, switch to the backup video at the incident step |
+| Report says `[offline fallback report` (Groq down or rate-limited) | Explain that the pipeline degrades gracefully without the LLM; walk through the 4-database evidence and rule-based proposed actions, which do not depend on the LLM |
+| Approve has no effect after 60 s | Verify `analyzer` is `Up`; manually toggle the flag `off` in the Flags tab and proceed with recovery |
+| Data node unreachable | Switch to the backup video; do not debug live in front of the audience |
 
 ## After the demo
 
-Flags tab: every flag `off`. Dashboard: **Resolve all…** for the demo incidents.
-Screenshots of every step of a full run: [report/screenshots](report/screenshots/).
+- Flags tab: verify every flag is `off`.
+- Dashboard: click **Resolve all…** for demo incidents.
+- Screenshots of every step from a full run: [report/screenshots](report/screenshots/README.md).

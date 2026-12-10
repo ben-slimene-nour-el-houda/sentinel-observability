@@ -1,101 +1,67 @@
-# AI analysis: evidence package, prompt, fallback
+# 02 — AI analysis: evidence package, trust score, and fallback
+
+Implementation: [`analysis/incident_analyzer.py`](../../analysis/incident_analyzer.py), [`analysis/evidence_builder.py`](../../analysis/evidence_builder.py), [`analysis/trust.py`](../../analysis/trust.py), [`analysis/llm_client.py`](../../analysis/llm_client.py).
 
 ## Flow
 
-The analyzer polls MongoDB every 20 s and claims the oldest `open` incident atomically
-(`claim_open_incident`: `open` → `analyzing`, so two analyzers never take the same one).
-For each incident it builds an evidence package from the four databases, turns it into a
-prompt, asks the LLM for a report, proposes actions (next chapter) and stores everything
-on the incident (`report`, `actions`, `llm_model`, `offline_report`). Measured on live data:
-evidence in 2.0 s, report in 3.3 s; incidents are analyzed 10–20 s after they are raised.
+The analyzer polls MongoDB every 20 s and atomically claims the oldest `open` incident (`claim_open_incident`: `open` → `analyzing`, also reclaiming incidents stuck in `analyzing` for > 5 minutes). For each incident it builds a multi-store evidence package, scores observability trust, generates a Markdown report, proposes rule-based actions ([03-action-engine.md](03-action-engine.md)), and writes everything back (`report`, `actions`, `trust`, `detection_confidence`, `llm_model`, `offline_report`). Measured live timings: evidence gathered in **2.0 s**, LLM report returned in **3.3 s**; incidents are typically analyzed 10–20 s after creation.
 
 ## Evidence package
 
-All evidence covers the 15 minutes before the end of the anomalous window.
+All span and log evidence covers the 15 minutes preceding `window_end` (or `created_at`):
 
 | Section | Source | Content (bounded) |
 |---|---|---|
-| KPI history | MongoDB `service_kpis` | last 30 minutes of 30 s windows: calls, error rate, p95 |
-| Error spans | MongoDB `spans` | 10 most recent error spans: name, duration, status message, peer, trace id |
-| Slowest spans | MongoDB `spans` | 5 slowest spans |
-| Top error logs | Elasticsearch | 5 most frequent ERROR/FATAL messages of the service |
-| Recent logs | Elasticsearch | 15 most recent WARN/ERROR/FATAL lines |
-| Neighbours | Neo4j | direct callers and callees with call and error counts |
-| Upstream impact | Neo4j | services that call it within 3 hops (who is affected) |
-| Dependencies | Neo4j | databases and brokers it uses |
+| `kpi_history` | MongoDB `service_kpis` | Up to last 30 min of 30 s windows (`calls`, `err_rate`, `p95_ms`) |
+| `error_spans` | MongoDB `spans` | 10 most recent `ERROR` spans (`name`, `duration_ms`, `status_message`, `peer`, `trace_id`) |
+| `slowest_spans` | MongoDB `spans` | 5 slowest spans |
+| `top_error_logs` | Elasticsearch | Top 5 most frequent `ERROR`/`FATAL` log messages (`body.raw`) |
+| `recent_logs` | Elasticsearch | 15 most recent `WARN`/`ERROR`/`FATAL` lines |
+| `neighbours` | Neo4j | Direct callers and callees with call/error counts |
+| `upstream_impact` | Neo4j | Services calling this service within 3 hops (blast radius) |
+| `dependencies` | Neo4j | Databases and message brokers it uses |
 
-Each source is fetched independently: if one database is down or refuses access, its
-section contains the error and the analysis continues with the others (tested with Neo4j
-down, and live when Elasticsearch security was switched on before the app had its
-credentials).
+Each source is queried via `_safe()` independently: if any database is down or refuses access, its section records `{"error": ...}` and analysis continues with the remaining stores (verified with Neo4j stopped, and live when Elasticsearch security was enabled prior to updating app credentials).
 
 ## Observability trust score
 
-Before the prompt is built, `analysis/trust.py` scores the evidence itself, 0–100, four
-components of 25 points:
+Before building the prompt, [`analysis/trust.py`](../../analysis/trust.py) scores evidence reliability from `0` to `100` across four `25`-point components:
 
-| Component | Full score when | Lower when |
+| Component | Full score (25 pts) when | Lower when |
 |---|---|---|
-| Freshness | the incident was raised within 60 s of the end of its window | detection lagged (0 from 10 minutes): stalled pipeline, stale data |
-| Observations | 30 KPI windows in the last 15 minutes and ≥ 30 calls in the anomalous window | few windows (gaps, new service) or few calls (a z-score over 3 calls is weak) |
-| Signals | metrics, traces and logs each returned data | a source answered with nothing (half) or failed (zero) |
-| Graph | the service has neighbours in Neo4j (0.7) and dependencies or upstream callers (0.3) | the service is unknown to the graph or Neo4j is down |
+| **Freshness** | Incident raised ≤ 60 s after `window_end` | Detection lagged (`0` pts at ≥ 600 s: stalled pipeline / stale data) |
+| **Observations** | 30 KPI windows in the last 15 min **and** ≥ 30 calls in the anomalous window | Sparse windows (gaps, new service) or very low call count |
+| **Signals** | Metrics, traces, and logs each returned data | A source returned empty (`0.5`) or errored (`0.0`) |
+| **Graph** | Service has Neo4j neighbours (`0.7`) and dependencies or upstream callers (`0.3`) | Unknown to the graph or Neo4j unavailable |
 
-High ≥ 75, medium ≥ 50, low below. The score and its notes ("3 calls in the anomalous
-window", "no logs in the window", ...) are stored on the incident (`trust`), shown on the
-dashboard and written into the prompt, which asks the model to lower its confidence when
-the score is not high. A separate **detection confidence** grades the detection itself:
-z-score ≥ 6 high, ≥ 4 medium; the low-volume error rule high at ≥ 80 % errors, medium
-otherwise; the low-volume latency rule medium.
+Levels: `high` (≥ 75), `medium` (≥ 50), `low` (< 50). Both the score and human-readable notes (e.g., `"3 calls in the anomalous window"`, `"no logs in the window"`) are stored on the incident, displayed on the dashboard, and injected into the prompt so the LLM lowers its stated confidence when evidence is thin.
 
-## Prompt
+A separate **detection confidence** grades the detector signal itself: `zscore` (`|z| ≥ 6` high, `≥ 4` medium, else low), `low_volume` errors (`≥ 80%` error rate high, else medium), and `low_volume_latency` (`medium`).
 
-The prompt states the anomaly (service, metric, value, baseline mean, z-score, window), the
-trust score, and
-asks for a short Markdown report with fixed sections: **Summary**, **Probable root cause**
-(with a confidence level), **Impact** (upstream services) and **Recommended actions**, using
-only the evidence and saying when evidence is missing. Each evidence section is serialized
-as compact JSON and cut at 2,500 characters; the whole prompt at 14,000 characters
-(about 3,500 tokens). The limit keeps one analysis well inside the free Groq plan
-(8,000 tokens per minute for `openai/gpt-oss-120b`).
+## Prompt construction
 
-## Model and provider abstraction
+The prompt states the anomaly (`service`, `metric`, `value`, `baseline_mean`, `zscore`, `window_end`), includes the trust score summary, and asks for a concise Markdown report with fixed sections—**Summary**, **Probable root cause** (with confidence), **Impact** (upstream services), and **Recommended actions**—grounded strictly in the provided evidence. Each evidence section is serialized as compact JSON truncated at `2,500` characters, and the total prompt is capped at `14,000` characters (~3,500 tokens) to fit comfortably within Groq's free-tier rate limit (`8,000` tokens/minute for `openai/gpt-oss-120b`).
 
-`analysis/llm_client.py` exposes `generate(prompt) -> str` behind a provider interface:
+## Provider abstraction & offline fallback
 
-- `OpenAICompatibleProvider`: any OpenAI-compatible chat API, standard library only (no
-  SDK), configured by `LLM_API_KEY`, `LLM_MODEL` and optionally `LLM_BASE_URL`. Default:
-  Groq, model `openai/gpt-oss-120b`, temperature 0.2, at most 1,024 output tokens, 30 s
-  timeout.
-- `FallbackProvider`: offline, no network; returns a templated report built from the first
-  lines of the prompt.
+[`analysis/llm_client.py`](../../analysis/llm_client.py) exposes `generate(prompt) -> str` over a small `LLMProvider` protocol:
 
-The fallback is used when no key is set, and automatically when the remote call fails
-(HTTP error, rate limit, timeout, empty or malformed answer). The incident records
-`offline_report: true` so the dashboard and the evaluation can tell the two apart.
+- **`OpenAICompatibleProvider`**: standard-library `urllib.request` client (zero extra dependencies) configured by `LLM_API_KEY`, `LLM_MODEL` (`.env.example` sets `openai/gpt-oss-120b`; required when `LLM_API_KEY` is set), and optional `LLM_BASE_URL` (default Groq `https://api.groq.com/openai/v1`). Uses `temperature=0.2`, `max_tokens=1024`, `timeout=30.0 s`.
+- **`FallbackProvider`**: zero-network deterministic template built from the anomaly and trust lines of the prompt, always prefixed with `[offline fallback report - <reason>]`.
 
-## What the reports got right (live, 3 December 2026)
+Fallback triggers automatically when `LLM_API_KEY` is empty or when the remote call fails (HTTP 429 rate limit, 401/403 auth error, timeout, or malformed response). Incidents set `offline_report: true` so the dashboard and evaluation distinguish real AI analyses from fallback reports.
 
-- `paymentFailure`: both the `payment` and `checkout` reports named the real cause, the
-  payment service rejecting charges with "Invalid token", and the checkout report traced
-  its own failures down to payment.
-- A dry run on a `checkout` latency anomaly pointed at slow `product-catalog` spans found
-  in the evidence.
-- A `load-generator` error-rate incident was explained as failed calls to the agent
-  service, which minimal mode does not start; this is why `load-generator` is no longer
-  scored.
+## Live observations (3 December 2026)
 
-The share of correct root causes over the full scenario suite is measured in the
-[evaluation](05-evaluation.md) (`root_cause_named`).
+- `paymentFailure`: both `payment` and `checkout` reports identified the root cause—`payment` rejecting charges with `"Invalid token"`—and the `checkout` report traced its failures downstream to `payment`.
+- Dry run on a `checkout` latency anomaly identified slow `product-catalog` spans present in the evidence.
+- A `load-generator` error-rate incident correctly pinpointed failed calls to the `agent` service (absent in minimal mode), prompting exclusion of `load-generator` from detection.
+
+Root-cause accuracy across the full scenario suite is tracked in [05-evaluation.md](05-evaluation.md) (`root_cause_named`).
 
 ## Limits
 
-- The LLM sees only what the evidence contains; a cause outside the 15-minute window or the
-  four databases cannot be found.
-- Reports are not deterministic (temperature 0.2) and can sound confident when evidence is
-  thin; the prompt asks for a confidence level and for missing evidence to be stated.
-- Evidence goes to an external API (Groq). It contains service names, span names and log
-  lines from the demo, no user data; a real deployment would need a self-hosted model or a
-  data-processing agreement.
-- The free plan's rate limit allows a few analyses per minute; a burst of incidents falls
-  back to offline reports.
+- **Bounded visibility**: causes outside the 15-minute evidence window or uncaptured by the four stores cannot be diagnosed.
+- **Non-determinism & calibration**: even at `temperature=0.2`, LLMs vary and can overstate confidence on sparse evidence (mitigated by explicit trust notes in the prompt).
+- **External API**: evidence (service names, span names, demo log bodies—no PII) leaves the host when using Groq; production use requires a self-hosted OpenAI-compatible endpoint (`LLM_BASE_URL`) or a DPA.
+- **Quota & rate limits**: Groq's free plan (~200k tokens/day, ~8k tokens/min) accommodates a few analyses per minute; incident bursts fall back gracefully to offline reports.
