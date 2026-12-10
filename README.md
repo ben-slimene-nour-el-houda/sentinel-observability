@@ -1,13 +1,15 @@
 # Sentinel
+**NoSQL observability for microservices: detect an incident, explain it with evidence from four databases, fix it with one approval**
 
-[![CI](https://img.shields.io/github/actions/workflow/status/Yassminefeki/sentinel-observability/ci.yml?branch=main&style=flat-square&label=CI&logo=github)](https://github.com/Yassminefeki/sentinel-observability/actions/workflows/ci.yml)
-![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white)
-![Ruff](https://img.shields.io/badge/Code%20Style-Ruff-D7FF64?style=flat-square&logo=ruff&logoColor=black)
-![OpenTelemetry](https://img.shields.io/badge/Telemetry-OpenTelemetry-425CC7?style=flat-square&logo=opentelemetry&logoColor=white)
-![Apache Kafka](https://img.shields.io/badge/Streaming-Kafka%204.0-231F20?style=flat-square&logo=apachekafka&logoColor=white)
-![Streamlit](https://img.shields.io/badge/UI-Streamlit-FF4B4B?style=flat-square&logo=streamlit&logoColor=white)
-
-**Sentinel is a polyglot NoSQL observability platform that monitors a running microservice shop, detects anomalies from live telemetry, explains root causes using evidence across four databases, and proposes one-click operator remediations.**
+[![CI](https://github.com/Yassminefeki/sentinel-observability/actions/workflows/ci.yml/badge.svg)](https://github.com/Yassminefeki/sentinel-observability/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.12-blue)
+![Kafka](https://img.shields.io/badge/Kafka-4.0%20KRaft-231f20)
+![MongoDB](https://img.shields.io/badge/MongoDB-7.0-47a248)
+![Redis](https://img.shields.io/badge/Redis-7.4-dc382d)
+![Neo4j](https://img.shields.io/badge/Neo4j-5.26-4581c3)
+![Elasticsearch](https://img.shields.io/badge/Elasticsearch-8.15-005571)
+![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-Demo-f5a800)
+![Streamlit](https://img.shields.io/badge/dashboard-Streamlit-ff4b4b)
 
 Built as an academic NoSQL observability project around the [OpenTelemetry Demo](https://github.com/open-telemetry/opentelemetry-demo) (~15 microservices).
 
