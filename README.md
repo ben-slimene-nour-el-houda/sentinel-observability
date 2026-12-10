@@ -26,6 +26,7 @@ Built as an academic NoSQL observability project around the [OpenTelemetry Demo]
 </div>
 
 ---
+
 ## Contents
 
 - [Why Polyglot Persistence](#why-polyglot-persistence)
@@ -59,13 +60,13 @@ Design rationale: [ADR 0001](docs/adr/0001-polyglot-persistence.md) · Database 
 
 ## Architecture
 
-Sentinel follows a five-stage loop across two **Tailscale**-connected nodes—the **App Node** (shop, detector, analyzer, dashboard) and the **Data Node** (Kafka, consumers, and four specialized NoSQL stores):
+Sentinel follows a five-stage loop across two **Tailscale**-connected nodes: the **App Node** (shop, detector, analyzer, dashboard) and the **Data Node** (Kafka, consumers, and four specialized NoSQL stores):
 
 ```mermaid
 flowchart TB
     subgraph Pipeline["End-to-End Observability Loop"]
         direction LR
-        C["Collect\nOpenTelemetry Demo"] --> T["Transport\nApache Kafka"] --> S["Store\n4 NoSQL databases"] --> D["Detect + Explain\nz-score + LLM"] --> A["Act\nHuman approves"]
+        C["Collect<br/>OpenTelemetry Demo"] --> T["Transport<br/>Apache Kafka"] --> S["Store<br/>4 NoSQL databases"] --> D["Detect + Explain<br/>z-score + LLM"] --> A["Act<br/>Human approves"]
     end
 
     S -.-> Q1(["What happened over time?"])
@@ -73,10 +74,10 @@ flowchart TB
     S -.-> Q3(["Who depends on whom?"])
     S -.-> Q4(["What do the logs say?"])
 
-    Q1 --> M[("MongoDB\ndocument")]
-    Q2 --> R[("Redis\nkey-value")]
-    Q3 --> N[("Neo4j\ngraph")]
-    Q4 --> E[("Elasticsearch\nsearch engine")]
+    Q1 --> M[("MongoDB<br/>document")]
+    Q2 --> R[("Redis<br/>key-value")]
+    Q3 --> N[("Neo4j<br/>graph")]
+    Q4 --> E[("Elasticsearch<br/>search engine")]
 
     style C fill:#f8fafc,stroke:#64748b,stroke-width:2px,color:#0f172a
     style T fill:#fefce8,stroke:#ca8a04,stroke-width:2px,color:#0f172a
@@ -102,7 +103,7 @@ flowchart TB
    - **Z-score rules** (`error_rate`, `p95_ms`, `request_rate`) with a 10-minute warm-up and noise floors for services with ≥ 5 calls/window.
    - **Low-volume rules** (`low_volume` errors and `low_volume_latency`) for sparse services with `< 5` calls/window.
    - **Baseline hygiene & dedup**: excludes active experiment and recent incident windows ([`detection/baseline.py`](detection/baseline.py)) and deduplicates alerts for 5 min with Redis `SET NX EX`. See [01 Detection](docs/report/01-detection.md).
-3. **Analyze** ([`analysis/`](analysis/)) — The analyzer atomically claims `open` incidents (`open` → `analyzing`), gathers bounded evidence across all four databases ([`analysis/evidence_builder.py`](analysis/evidence_builder.py)), computes a `0–100` **observability trust score** ([`analysis/trust.py`](analysis/trust.py)), and requests a structured Markdown report (*Facts*, *Probable root cause*, *Impact*, *Recommended actions*). Without `LLM_API_KEY`—or on timeout/rate limit—it generates a deterministic offline fallback report ([`analysis/llm_client.py`](analysis/llm_client.py)). See [02 AI analysis](docs/report/02-ai-analysis.md).
+3. **Analyze** ([`analysis/`](analysis/)) — The analyzer atomically claims `open` incidents (`open` → `analyzing`), gathers bounded evidence across all four databases ([`analysis/evidence_builder.py`](analysis/evidence_builder.py)), computes a `0–100` **observability trust score** ([`analysis/trust.py`](analysis/trust.py)), and requests a structured Markdown report (*Facts*, *Probable root cause*, *Impact*, *Recommended actions*). Without `LLM_API_KEY`, or on timeout/rate limit, it generates a deterministic offline fallback report ([`analysis/llm_client.py`](analysis/llm_client.py)). See [02 AI analysis](docs/report/02-ai-analysis.md).
 4. **Act** ([`analysis/actions.py`](analysis/actions.py)) — Fixed rules (never parsed LLM text) propose actions: `notify` and `annotate` run automatically, while `disable_feature_flags` edits the demo's `demo.flagd.json` in place only after an operator clicks **Approve** (unless `AUTO_ROLLBACK=true` and high-trust/high-confidence/≥10-call gates pass). Every state change (`proposed` → `approved` → `executing` → `done`/`manual`/`failed`, or `rejected`) is an atomic MongoDB update recorded in `audit`. See [03 Action engine](docs/report/03-action-engine.md).
 5. **Operate** ([`dashboard/`](dashboard/)) — A 4-page Streamlit app (`Overview`, `Incident story`, `Services`, `Dependency graph`) with 10 s live refresh, presentation **Demo mode** (`?demo=1`), role-based operator login, database-badged evidence, and interactive *What if this service fails?* blast-radius analysis ([`analysis/graph_tools.py`](analysis/graph_tools.py)). See [04 Dashboard](docs/report/04-dashboard.md) and [screenshots](docs/report/screenshots/README.md).
 
