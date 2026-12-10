@@ -1,20 +1,31 @@
+<div align="center">
+
 # Sentinel
-**NoSQL observability for microservices: detect an incident, explain it with evidence from four databases, fix it with one approval**
+
+**NoSQL observability for microservices**
+<br>
+*Detect an incident, explain it with evidence from four databases, fix it with one approval.*
+
+<br>
 
 [![CI](https://github.com/Yassminefeki/sentinel-observability/actions/workflows/ci.yml/badge.svg)](https://github.com/Yassminefeki/sentinel-observability/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.12-blue)
+![Streamlit](https://img.shields.io/badge/dashboard-Streamlit-ff4b4b)
+![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-Demo-f5a800)
+<br>
 ![Kafka](https://img.shields.io/badge/Kafka-4.0%20KRaft-231f20)
 ![MongoDB](https://img.shields.io/badge/MongoDB-7.0-47a248)
 ![Redis](https://img.shields.io/badge/Redis-7.4-dc382d)
 ![Neo4j](https://img.shields.io/badge/Neo4j-5.26-4581c3)
 ![Elasticsearch](https://img.shields.io/badge/Elasticsearch-8.15-005571)
-![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-Demo-f5a800)
-![Streamlit](https://img.shields.io/badge/dashboard-Streamlit-ff4b4b)
+
+<br>
 
 Built as an academic NoSQL observability project around the [OpenTelemetry Demo](https://github.com/open-telemetry/opentelemetry-demo) (~15 microservices).
 
----
+</div>
 
+---
 ## Contents
 
 - [Why Polyglot Persistence](#why-polyglot-persistence)
